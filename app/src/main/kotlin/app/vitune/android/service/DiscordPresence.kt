@@ -374,6 +374,12 @@ class DiscordPresence(
         private val mutableStatus = MutableStateFlow(Status.Off)
         val status: StateFlow<Status> = mutableStatus.asStateFlow()
 
+        /**
+         * True while the phone's active connection is mobile data (not Wi-Fi or Ethernet).
+         * Kept up to date by PlayerService's network callback.
+         */
+        val onMobileData = MutableStateFlow(false)
+
         private const val TAG = "DiscordPresence"
         private const val APP_NAME = "ViTune"
         private const val STATUS_DISPLAY_TYPE_STATE = 1
