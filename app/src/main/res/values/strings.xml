@@ -151,6 +151,8 @@
     <string name="edit_lyrics">Edit lyrics</string>
     <string name="search_lyrics_online">Search lyrics online</string>
     <string name="refetch_lyrics">Fetch lyrics again</string>
+    <string name="refetch_all_lyrics">Fetch all lyrics again</string>
+    <string name="no_lyrics_saved">No lyrics are saved yet</string>
     <string name="pick_from_lrclib">Pick lyrics from lrclib.net</string>
     <string name="set_lyrics_start_offset">Set start offset</string>
     <string name="set_lyrics_start_offset_description">Move the synchronized lyrics earlier or later</string>
@@ -413,6 +415,14 @@
     <string name="yt_dlp_success">Upgrading yt-dlp succeeded</string>
     <string name="yt_dlp_fail">Upgrading yt-dlp failed</string>
     <string name="upgrade_yt_dlp">Upgrade yt-dlp</string>
+    <plurals name="format_refetch_all_lyrics_description">
+        <item quantity="one">Look up the lyrics of %1$s song again. Lyrics you edited or picked are replaced</item>
+        <item quantity="other">Look up the lyrics of all %1$s songs again. Lyrics you edited or picked are replaced</item>
+    </plurals>
+    <plurals name="format_refetching_lyrics">
+        <item quantity="one">Fetching lyrics for %1$s song again</item>
+        <item quantity="other">Fetching lyrics for %1$s songs again</item>
+    </plurals>
     <plurals name="format_reset_blacklist_description">
         <item quantity="one">Remove %1$s song from the blacklist</item>
         <item quantity="other">Remove all %1$s songs from the blacklist</item>

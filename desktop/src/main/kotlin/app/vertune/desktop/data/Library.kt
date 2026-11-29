@@ -415,6 +415,43 @@ object Library {
         }
     }
 
+    /**
+     * The phone's "Fetch lyrics again" for one song: forgets the plain lyrics ([plain]) or the
+     * synced and word-by-word ones (otherwise), so the next load looks them up again.
+     */
+    @Synchronized
+    fun clearLyrics(songId: String, plain: Boolean) {
+        val sql = if (plain) "UPDATE Lyrics SET fixed = NULL WHERE songId = ?"
+        else "UPDATE Lyrics SET synced = NULL, word = NULL WHERE songId = ?"
+        connection.prepareStatement(sql).use { st ->
+            st.setString(1, songId)
+            st.executeUpdate()
+        }
+    }
+
+    private const val HAS_LYRICS = "fixed IS NOT NULL OR synced IS NOT NULL OR word IS NOT NULL"
+
+    /** How many songs have lyrics saved. */
+    @Synchronized
+    fun lyricsCount(): Int = connection.createStatement().use { st ->
+        st.executeQuery("SELECT COUNT(*) FROM Lyrics WHERE $HAS_LYRICS").use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+    }
+
+    /**
+     * "Fetch all lyrics again": forgets every saved lyric (each song's mode and start offset stay)
+     * and returns the songs that had some, so they can be looked up again.
+     */
+    @Synchronized
+    fun clearAllLyrics(): List<Track> {
+        val ids = connection.createStatement().use { st ->
+            st.executeQuery("SELECT songId FROM Lyrics WHERE $HAS_LYRICS").use { rs ->
+                buildList { while (rs.next()) add(rs.getString(1)) }
+            }
+        }
+        connection.createStatement().use { it.executeUpdate("UPDATE Lyrics SET fixed = NULL, synced = NULL, word = NULL") }
+        return songsWithIds(ids)
+    }
+
     // ---- Search history (the phone's search shows past searches)
 
     @Synchronized

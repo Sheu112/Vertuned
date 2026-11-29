@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -20,9 +21,13 @@ import app.vitune.android.query
 import app.vitune.android.service.PlayerService
 import app.vitune.android.transaction
 import app.vitune.android.ui.screens.Route
+import app.vitune.android.utils.LyricsPrefetch
 import app.vitune.android.utils.intent
 import app.vitune.android.utils.toast
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -35,11 +40,15 @@ import kotlin.system.exitProcess
 @Composable
 fun DatabaseSettings() = with(DataPreferences) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val eventsCount by remember { Database.eventsCount().distinctUntilChanged() }
         .collectAsState(initial = 0)
 
     val blacklistLength by remember { Database.blacklistLength().distinctUntilChanged() }
+        .collectAsState(initial = 0)
+
+    val lyricsCount by remember { Database.lyricsCount().distinctUntilChanged() }
         .collectAsState(initial = 0)
 
     val backupLauncher = rememberLauncherForActivityResult(
@@ -131,6 +140,28 @@ fun DatabaseSettings() = with(DataPreferences) {
                 onClick = {
                     transaction {
                         Database.resetBlacklist()
+                    }
+                }
+            )
+
+            SettingsEntry(
+                title = stringResource(R.string.refetch_all_lyrics),
+                text = if (lyricsCount > 0) pluralStringResource(
+                    R.plurals.format_refetch_all_lyrics_description,
+                    lyricsCount,
+                    lyricsCount
+                ) else stringResource(R.string.no_lyrics_saved),
+                isEnabled = lyricsCount > 0,
+                onClick = {
+                    scope.launch {
+                        val count = withContext(Dispatchers.IO) { LyricsPrefetch.refetchAll() }
+                        context.toast(
+                            context.resources.getQuantityString(
+                                R.plurals.format_refetching_lyrics,
+                                count,
+                                count
+                            )
+                        )
                     }
                 }
             )
