@@ -294,6 +294,27 @@ interface DatabaseAccessor {
     @Query("SELECT * FROM Lyrics WHERE songId = :songId")
     fun lyrics(songId: String): Flow<Lyrics?>
 
+    // Songs with lyrics saved (any kind), for "Fetch all lyrics again"
+    @Query(
+        """
+        SELECT Song.* FROM Song JOIN Lyrics ON Lyrics.songId = Song.id
+        WHERE Lyrics.fixed IS NOT NULL OR Lyrics.synced IS NOT NULL OR Lyrics.word IS NOT NULL
+        """
+    )
+    fun songsWithLyrics(): List<Song>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM Lyrics
+        WHERE fixed IS NOT NULL OR synced IS NOT NULL OR word IS NOT NULL
+        """
+    )
+    fun lyricsCount(): Flow<Int>
+
+    // Forgets every saved lyric so it's looked up again; each song's mode and start offset stay
+    @Query("UPDATE Lyrics SET fixed = NULL, synced = NULL, word = NULL")
+    fun clearAllLyrics()
+
     @Query("SELECT * FROM Artist WHERE id = :id")
     fun artist(id: String): Flow<Artist?>
 

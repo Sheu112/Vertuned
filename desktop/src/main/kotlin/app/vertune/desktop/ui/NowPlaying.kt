@@ -369,7 +369,9 @@ private fun CoverWithLyrics(t: Track, size: Dp) {
 @Composable
 private fun LyricsOverlay(t: Track) {
     val palette = LocalPalette.current
-    val lyrics by produceState<Library.SavedLyrics?>(null, t.id) {
+    // Bumped by "Fetch lyrics again" to look this song's lyrics up again.
+    var reload by remember(t.id) { mutableStateOf(0) }
+    val lyrics by produceState<Library.SavedLyrics?>(null, t.id, reload) {
         value = null
         // Wait for the song's length, which helps find the right synced lyrics.
         var d = PlayerController.durationMs.value
@@ -459,6 +461,13 @@ private fun LyricsOverlay(t: Track) {
                         }
                         LyricsTimingRow("All songs", allSongs) { Settings.lyricsTimingMs.value = it }
                     }
+                }
+                // Like the phone: forgets the lyrics being shown (synced and word-by-word, or plain)
+                // and looks them up again. Settings → Database does it for every song.
+                MenuItem(str("refetch_lyrics", "Fetch lyrics again"), "sync") {
+                    menu = false
+                    runCatching { Library.clearLyrics(t.id, plain = !synced) }
+                    reload++
                 }
             }
         }

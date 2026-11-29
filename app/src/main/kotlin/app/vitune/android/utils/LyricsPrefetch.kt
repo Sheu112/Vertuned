@@ -39,6 +39,17 @@ object LyricsPrefetch {
             }
     }
 
+    /**
+     * "Fetch all lyrics again" (Settings → Database): forgets the saved lyrics of every song and
+     * looks them up again right away, so offline songs keep theirs. Returns how many songs.
+     */
+    fun refetchAll(): Int {
+        val songs = Database.songsWithLyrics()
+        Database.clearAllLyrics()
+        prefetch(songs.map { it.asMediaItem })
+        return songs.size
+    }
+
     private suspend fun fetch(item: MediaItem) {
         val id = item.mediaId
         val saved = Database.lyrics(id).first()

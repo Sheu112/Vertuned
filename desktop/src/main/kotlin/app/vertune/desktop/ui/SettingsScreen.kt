@@ -48,6 +48,7 @@ import app.vertune.desktop.data.Library
 import app.vertune.desktop.data.Settings
 import app.vertune.desktop.discord.DiscordPresence
 import app.vertune.desktop.discord.DiscordQrLogin
+import app.vertune.desktop.player.LyricsLoader
 import app.vertune.desktop.player.PlayerController
 import app.vertune.desktop.player.SongCache
 import app.vertune.desktop.player.StreamResolver
@@ -721,6 +722,31 @@ private fun DatabaseSettings() = SettingsCategoryScreen(str("database", "Databas
             str("format_pause_playback_time_description", "Stops playback time from being saved.", topLength),
             pauseTime
         ) { Settings.pausePlaytime.value = it }
+        // Same as the phone's "Fetch all lyrics again", with progress while it runs.
+        var refetch by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+        val lyricsCount by androidx.compose.runtime.produceState(0, version, refetch) {
+            value = withContext(Dispatchers.IO) { runCatching { Library.lyricsCount() }.getOrDefault(0) }
+        }
+        val running = refetch?.let { (done, total) -> done < total } == true
+        SettingsEntry(
+            str("refetch_all_lyrics", "Fetch all lyrics again"),
+            {
+                scope.launch {
+                    runCatching { LyricsLoader.refetchAll { done, total -> refetch = done to total } }
+                    refetch = refetch?.let { (_, total) -> total to total }
+                }
+            },
+            when {
+                running -> refetch!!.let { (done, total) -> "Fetching lyrics… $done of $total songs" }
+                refetch != null -> "Done: lyrics fetched again for ${refetch!!.second} songs"
+                lyricsCount > 0 -> plural(
+                    "format_refetch_all_lyrics_description", lyricsCount,
+                    "Look up the lyrics of all $lyricsCount songs again. Lyrics you edited or picked are replaced"
+                )
+                else -> str("no_lyrics_saved", "No lyrics are saved yet")
+            },
+            isEnabled = !running && lyricsCount > 0
+        )
     }
 
     SettingsGroup(str("backup", "Backup"), str("backup_description", "Personal preferences and the cache are excluded.")) {

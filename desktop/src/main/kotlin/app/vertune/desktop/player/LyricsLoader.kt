@@ -85,6 +85,31 @@ object LyricsLoader {
         }
     }
 
+    /**
+     * "Fetch all lyrics again" (Settings → Database): forgets every song's saved lyrics and looks
+     * them up again now, so songs saved for offline keep theirs. [onProgress] gets (done, total).
+     */
+    suspend fun refetchAll(onProgress: (Int, Int) -> Unit) = withContext(Dispatchers.IO) {
+        val tracks = Library.clearAllLyrics().distinctBy { it.id }
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        onProgress(0, tracks.size)
+        kotlinx.coroutines.coroutineScope {
+            tracks.forEach { track ->
+                launch {
+                    prefetchSlots.withPermit {
+                        runCatching {
+                            val durationMs = parseDuration(track.durationText)
+                            load(track, durationMs)
+                            loadWord(track, durationMs)
+                        }.exceptionOrNull()?.let { System.err.println("Couldn't fetch lyrics for ${track.id}: ${it.message}") }
+                    }
+                    onProgress(done.incrementAndGet(), tracks.size)
+                }
+            }
+        }
+        tracks.size
+    }
+
     /** "3:05" or "1:02:03" in milliseconds; 0 if unknown. */
     private fun parseDuration(text: String?): Long = text
         ?.split(':')
