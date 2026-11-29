@@ -321,6 +321,9 @@
     <string name="discord_status_connecting">Connecting…</string>
     <string name="discord_status_connected">Connected</string>
     <string name="discord_status_reconnecting">Connection lost, reconnecting…</string>
+    <string name="discord_status_paused_mobile_data">Paused while you\'re on mobile data. Reconnects on Wi-Fi</string>
+    <string name="discord_pause_on_mobile_data">Pause on mobile data</string>
+    <string name="discord_pause_on_mobile_data_description">Turn Rich Presence off while you\'re on mobile data, so it doesn\'t use your data plan. It comes back on by itself on Wi-Fi</string>
     <string name="discord_status_token_rejected">Discord rejected the token. It changes when you log out or change your password, so log in again below</string>
     <string name="discord_token_rejected_notification_title">Discord Rich Presence stopped</string>
     <string name="discord_token_rejected_notification_text">Discord rejected your token. Tap to log in again.</string>
