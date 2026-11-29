@@ -32,6 +32,8 @@ object PlayerPreferences : GlobalPreferencesHolder() {
     val pitchProperty = float(1f)
     var pitch by pitchProperty
     var minimumSilence by long(2_000_000L)
+    var crossfadeEnabled by boolean(false)
+    var crossfadeSeconds by int(5)
     var persistentQueue by boolean(true)
     var stopWhenClosed by boolean(false)
     var stopOnMinimumVolume by boolean(true)

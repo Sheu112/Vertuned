@@ -248,6 +248,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var crossfader: Crossfader? = null
+
+    // Shared with the crossfade player, so it can reuse stream links the main player already found.
+    private val uriCache = UriCache<String, Long?>()
     private var bassBoost: BassBoost? = null
     private var reverb: PresetReverb? = null
 
@@ -332,6 +336,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                     )
                 )
             }
+
+        crossfader = Crossfader(player, handler, ::createCrossfadePlayer)
 
         updateRepeatMode()
         maybeRestorePlayerQueue()
@@ -441,6 +447,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         runCatching {
             maybeSavePlayerQueue()
 
+            crossfader?.release()
+            crossfader = null
             player.removeListener(this)
             player.stop()
             player.release()
@@ -772,7 +780,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             loudnessEnhancer = null
             volumeNormalizationJob?.cancel()
             volumeNormalizationJob?.invokeOnCompletion { volumeNormalizationJob = null }
-            player.volume = 1f
+            // During a crossfade the fade sets the volume itself.
+            if (crossfader?.isFadingIn != true) player.volume = 1f
             return
         }
 
@@ -1187,7 +1196,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 }
             },
             context = applicationContext,
-            cache = cache
+            cache = cache,
+            uriCache = uriCache
         ),
         /* extractorsFactory = */
         DefaultExtractorsFactory()
@@ -1196,6 +1206,44 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             override fun isEligibleForFallback(exception: IOException) = true
         }
     )
+
+    /**
+     * A silent second player that plays the end of [item] from [positionMs] while it fades out
+     * (see [Crossfader]). It shares the main player's audio session, so effects such as bass boost
+     * and reverb still apply, and it never takes audio focus.
+     */
+    private fun createCrossfadePlayer(item: MediaItem, positionMs: Long): ExoPlayer =
+        ExoPlayer.Builder(
+            this,
+            createRendersFactory(),
+            DefaultMediaSourceFactory(
+                createYouTubeDataSourceResolverFactory(
+                    findMediaItem = { videoId -> item.takeIf { it.mediaId == videoId } },
+                    context = applicationContext,
+                    cache = cache,
+                    uriCache = uriCache
+                ),
+                DefaultExtractorsFactory()
+            )
+        )
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                /* handleAudioFocus = */
+                false
+            )
+            .setUsePlatformDiagnostics(false)
+            .build()
+            .apply {
+                runCatching { setAudioSessionId(player.audioSessionId) }
+                playbackParameters = player.playbackParameters
+                volume = 0f
+                playWhenReady = false
+                setMediaItem(item, positionMs)
+                prepare()
+            }
 
     private fun createRendersFactory() = object : DefaultRenderersFactory(this) {
         override fun buildAudioSink(

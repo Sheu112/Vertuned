@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 
 /** The play queue and everything about what's playing right now. */
 object PlayerController {
@@ -124,6 +125,17 @@ object PlayerController {
 
     private var radio: Radio? = null
     private var radioJob: Job? = null
+
+    // ---- Crossfade (Settings → Player → Crossfade)
+
+    /** The end of the previous song, still playing while it fades out. */
+    @Volatile
+    private var fadingOut: AudioSession? = null
+    private var fadingOutJob: Job? = null
+
+    /** The new song while it fades in. */
+    @Volatile
+    private var fadingIn: AudioSession? = null
 
     init {
         scope.launch {
@@ -233,12 +245,14 @@ object PlayerController {
         radioJob?.cancel()
     }
 
-    fun playAt(i: Int) {
+    fun playAt(i: Int) = playAt(i, crossfadeIn = false)
+
+    private fun playAt(i: Int, crossfadeIn: Boolean) {
         val q = mutableQueue.value
         if (i !in q.indices) return
         mutableIndex.value = i
         mutableCurrent.value = q[i]
-        startCurrent(0)
+        startCurrent(0, crossfadeIn)
         if (i >= q.size - RADIO_PREFETCH_WHEN_LEFT) extendRadio()
         prefetch(i + 1)
     }
@@ -252,6 +266,8 @@ object PlayerController {
 
     fun setPlaying(playing: Boolean) {
         mutableIsPlaying.value = playing
+        // Pausing in the middle of a crossfade ends it, so nothing keeps playing in the background.
+        if (!playing) endCrossfade()
         val s = session
         if (s != null) {
             s.paused = !playing
@@ -261,12 +277,14 @@ object PlayerController {
         }
     }
 
-    fun next() {
+    fun next() = next(crossfadeIn = false)
+
+    private fun next(crossfadeIn: Boolean) {
         val q = mutableQueue.value
         val i = mutableIndex.value
         when {
-            i + 1 < q.size -> playAt(i + 1)
-            mutableRepeat.value == Repeat.All && q.isNotEmpty() -> playAt(0)
+            i + 1 < q.size -> playAt(i + 1, crossfadeIn)
+            mutableRepeat.value == Repeat.All && q.isNotEmpty() -> playAt(0, crossfadeIn)
         }
     }
 
@@ -300,6 +318,7 @@ object PlayerController {
     /** Saves the listening time of the current song. Call before quitting. */
     fun shutdown() {
         runCatching { saveQueue() }
+        endCrossfade()
         playJob?.cancel()
         session?.let { old ->
             old.stop()
@@ -310,8 +329,10 @@ object PlayerController {
 
     // ---- Playback ----
 
-    private fun startCurrent(fromMs: Long) {
+    private fun startCurrent(fromMs: Long, crossfadeIn: Boolean = false) {
         val track = mutableCurrent.value ?: return
+        // Anything other than the crossfade itself (a skip, a seek, new settings) ends the fade.
+        if (!crossfadeIn) endCrossfade()
         playJob?.cancel()
         session?.let { old ->
             old.stop()
@@ -355,11 +376,27 @@ object PlayerController {
                 val s = AudioSession(ff, stream, position, AudioEffects.filter(), AudioEffects.speed()) { Settings.volume.value }
                 if (Settings.sponsorBlock.value && local == null) watchSponsorBlock(track.id, s)
                 s.paused = !mutableIsPlaying.value
+                if (crossfadeIn && attempts == 0 && position == 0L) {
+                    s.fadeGain = 0f
+                    fadingIn = s
+                }
                 session = s
                 listenStartedAt = System.currentTimeMillis()
 
                 val done = CompletableDeferred<AudioSession.Outcome>()
                 Thread({ done.complete(s.run()) }, "vertune-audio").apply { isDaemon = true }.start()
+                if (fadingIn === s) launch { fadeIn(s) }
+                // Near the end of the song, hand it over to a fade-out and start the next one.
+                val crossfade = CompletableDeferred<Unit>()
+                launch {
+                    while (isActive && done.isActive) {
+                        if (shouldCrossfade(s)) {
+                            crossfade.complete(Unit)
+                            break
+                        }
+                        delay(CROSSFADE_TICK_MS)
+                    }
+                }
                 // The song counts as loaded once sound starts coming out.
                 launch {
                     while (isActive && done.isActive) {
@@ -372,10 +409,17 @@ object PlayerController {
                 }
 
                 val outcome = try {
-                    done.await()
+                    select<AudioSession.Outcome?> {
+                        done.onAwait { it }
+                        crossfade.onAwait { null }
+                    }
                 } catch (e: CancellationException) {
                     s.stop()
                     throw e
+                }
+                if (outcome == null) {
+                    handOffToFadeOut(s, done)
+                    return@launch
                 }
                 addListen(s.consumePlayed())
                 mutableIsLoading.value = false
@@ -404,6 +448,72 @@ object PlayerController {
                 }
             }
         }
+    }
+
+    private fun crossfadeMs() = Settings.crossfadeSeconds.value.coerceIn(1, 12) * 1000L
+
+    @Suppress("ReturnCount")
+    private fun shouldCrossfade(s: AudioSession): Boolean {
+        if (!Settings.crossfade.value || session !== s || s.paused || !mutableIsPlaying.value) return false
+        if (mutableRepeat.value == Repeat.One || mutableSleepAtEnd.value) return false
+        val hasNext = mutableIndex.value + 1 < mutableQueue.value.size ||
+            (mutableRepeat.value == Repeat.All && mutableQueue.value.isNotEmpty())
+        if (!hasNext || fadingOut != null) return false
+        val duration = mutableDuration.value
+        val fadeMedia = (crossfadeMs() * AudioEffects.speed()).toLong()
+        if (duration <= fadeMedia * 2 + MIN_CROSSFADE_SONG_EXTRA_MS) return false
+        return s.positionMs >= duration - fadeMedia
+    }
+
+    /** Lets [s] play out its last seconds while getting quieter, and starts the next song. */
+    private fun handOffToFadeOut(s: AudioSession, done: CompletableDeferred<AudioSession.Outcome>) {
+        addListen(s.consumePlayed())
+        session = null
+        fadingOut = s
+        val endMs = mutableDuration.value
+        val fadeMs = crossfadeMs()
+        val speed = AudioEffects.speed().coerceAtLeast(0.01f)
+        fadingOutJob = scope.launch {
+            try {
+                while (isActive && done.isActive) {
+                    val remainingMs = (endMs - s.positionMs) / speed
+                    s.fadeGain = fadeCurve(remainingMs / fadeMs)
+                    delay(CROSSFADE_TICK_MS)
+                }
+            } finally {
+                s.stop()
+                if (fadingOut === s) fadingOut = null
+            }
+        }
+        scope.launch { next(crossfadeIn = true) }
+    }
+
+    private suspend fun fadeIn(s: AudioSession) {
+        val fadeMs = crossfadeMs()
+        while (fadingIn === s) {
+            val progress = s.playedMs.toFloat() / fadeMs
+            if (progress >= 1f) break
+            s.fadeGain = fadeCurve(progress)
+            delay(CROSSFADE_TICK_MS)
+        }
+        s.fadeGain = 1f
+        if (fadingIn === s) fadingIn = null
+    }
+
+    /**
+     * Equal-power curve: both songs together stay about as loud as one.
+     * (AudioSession squares the volume, hence the square root.)
+     */
+    private fun fadeCurve(t: Float) =
+        kotlin.math.sqrt(kotlin.math.sin(t.coerceIn(0f, 1f) * Math.PI.toFloat() / 2f))
+
+    private fun endCrossfade() {
+        fadingOutJob?.cancel()
+        fadingOutJob = null
+        fadingOut?.stop()
+        fadingOut = null
+        fadingIn?.fadeGain = 1f
+        fadingIn = null
     }
 
     private fun onTrackEnded() {
@@ -529,6 +639,8 @@ object PlayerController {
     }
 
     private const val POSITION_TICK_MS = 250L
+    private const val CROSSFADE_TICK_MS = 40L
+    private const val MIN_CROSSFADE_SONG_EXTRA_MS = 5_000L
     private const val RESTART_THRESHOLD_MS = 3_000L
     private const val MAX_RETRIES = 2
     private const val RETRY_DELAY_MS = 800L
