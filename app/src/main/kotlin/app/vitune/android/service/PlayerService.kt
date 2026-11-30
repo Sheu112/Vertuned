@@ -1209,8 +1209,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     /**
      * A silent second player that plays the end of [item] from [positionMs] while it fades out
-     * (see [Crossfader]). It shares the main player's audio session, so effects such as bass boost
-     * and reverb still apply, and it never takes audio focus.
+     * (see [Crossfader]). It never takes audio focus.
      */
     private fun createCrossfadePlayer(item: MediaItem, positionMs: Long): ExoPlayer =
         ExoPlayer.Builder(
@@ -1237,7 +1236,6 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             .setUsePlatformDiagnostics(false)
             .build()
             .apply {
-                runCatching { setAudioSessionId(player.audioSessionId) }
                 playbackParameters = player.playbackParameters
                 volume = 0f
                 playWhenReady = false

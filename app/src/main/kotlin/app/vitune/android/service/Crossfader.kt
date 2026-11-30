@@ -1,6 +1,7 @@
 package app.vitune.android.service
 
 import android.os.Handler
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -33,9 +34,16 @@ class Crossfader(
     private var preparedMediaId: String? = null
     private var preparedAtMs = 0L
 
+    /** Told to play; the main player moves on only once this is really playing. */
+    private var starting: ExoPlayer? = null
+    private var startingSince = 0L
+    private var startingFadeMs = 0L
+    private var startingEndMs = 0L
+
     /** Playing the end of the previous song while it fades out. */
     private var outgoing: ExoPlayer? = null
     private var outgoingFadeMs = 0L
+    private var outgoingEndMs = 0L
 
     /** The song that is fading in on the main player. */
     private var fadeInMediaId: String? = null
@@ -66,11 +74,12 @@ class Crossfader(
         handler.removeCallbacks(tick)
         player.removeListener(this)
         dropPrepared()
+        dropStarting()
         stopOutgoing()
         fadeInMediaId = null
     }
 
-    private fun isBusy() = prepared != null || outgoing != null || fadeInMediaId != null
+    private fun isBusy() = prepared != null || starting != null || outgoing != null || fadeInMediaId != null
 
     private fun update() {
         if (!PlayerPreferences.crossfadeEnabled) {
@@ -86,6 +95,10 @@ class Crossfader(
     @Suppress("ReturnCount")
     private fun maybeStart() {
         if (outgoing != null) return // one crossfade at a time
+        if (starting != null) {
+            maybeSwitch()
+            return
+        }
 
         val item = player.currentMediaItem ?: run {
             dropPrepared()
@@ -118,13 +131,16 @@ class Crossfader(
                 prepared = runCatching { createPlayer(item, startAt) }.getOrNull()?.also {
                     it.addListener(object : Player.Listener {
                         override fun onPlayerError(error: PlaybackException) {
+                            Log.w(TAG, "Second player failed", error)
                             if (prepared === it) dropPrepared()
+                            if (starting === it) dropStarting()
                             if (outgoing === it) stopOutgoing()
                         }
                     })
                 }
                 preparedMediaId = item.mediaId
                 preparedAtMs = startAt
+                Log.i(TAG, "Getting ready to fade out ${item.mediaId} at $startAt ms of $duration ms")
             }
             return
         }
@@ -133,6 +149,7 @@ class Crossfader(
         // Too late to line up (it wasn't ready in time, or the song was seeked past the fade):
         // let the song change normally.
         if (ready.playbackState != Player.STATE_READY || position > preparedAtMs + MAX_LATE_MS) {
+            Log.i(TAG, "Not crossfading: second player state ${ready.playbackState}, ${position - preparedAtMs} ms late")
             dropPrepared()
             return
         }
@@ -141,8 +158,35 @@ class Crossfader(
         preparedMediaId = null
         ready.volume = player.volume
         ready.play()
-        outgoing = ready
-        outgoingFadeMs = fadeMedia
+        starting = ready
+        startingSince = System.currentTimeMillis()
+        startingFadeMs = fadeMedia
+        startingEndMs = duration
+        maybeSwitch()
+    }
+
+    /**
+     * Moves the main player on to the next song once the second player is really playing the end
+     * of this one. If it doesn't start in time, the song just plays to the end as usual, so a
+     * failed crossfade never cuts anything off.
+     */
+    private fun maybeSwitch() {
+        val out = starting ?: return
+        val started = out.isPlaying && out.currentPosition > preparedAtMs
+        if (!started) {
+            if (System.currentTimeMillis() - startingSince > START_TIMEOUT_MS || !player.isPlaying) {
+                Log.i(TAG, "Not crossfading: the second player didn't start playing")
+                dropStarting()
+            }
+            return
+        }
+
+        Log.i(TAG, "Crossfading over $startingFadeMs ms (second player at ${out.currentPosition} ms)")
+        starting = null
+        outgoing = out
+        outgoingFadeMs = startingFadeMs
+        outgoingEndMs = startingEndMs
+        val fadeMedia = startingFadeMs
 
         switching = true
         try {
@@ -159,8 +203,10 @@ class Crossfader(
 
     private fun updateFades() {
         outgoing?.let { out ->
-            val remaining = out.duration.takeIf { it != C.TIME_UNSET }?.minus(out.currentPosition)
-            if (out.playbackState == Player.STATE_ENDED || remaining == null || remaining <= 0) {
+            val end = out.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: outgoingEndMs
+            val remaining = end - out.currentPosition
+            if (out.playbackState == Player.STATE_ENDED || remaining <= 0) {
+                Log.i(TAG, "Fade-out finished")
                 stopOutgoing()
             } else {
                 out.volume = curve(remaining.toFloat() / outgoingFadeMs)
@@ -192,6 +238,11 @@ class Crossfader(
         preparedMediaId = null
     }
 
+    private fun dropStarting() {
+        starting?.let { runCatching { it.release() } }
+        starting = null
+    }
+
     private fun stopOutgoing() {
         outgoing?.let { runCatching { it.release() } }
         outgoing = null
@@ -199,13 +250,17 @@ class Crossfader(
 
     private fun cancelAll() {
         dropPrepared()
+        dropStarting()
         stopOutgoing()
         endFadeIn()
     }
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         // Pausing in the middle of a crossfade ends it, so nothing keeps playing in the background.
-        if (!playWhenReady) cancelAll()
+        if (!playWhenReady) {
+            if (outgoing != null) Log.i(TAG, "Fade stopped: paused")
+            cancelAll()
+        }
     }
 
     override fun onPositionDiscontinuity(
@@ -214,13 +269,19 @@ class Crossfader(
         reason: Int
     ) {
         if (switching) return
-        if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+        // A seek by the person ends the fade. (Seek adjustments made by the player itself after
+        // the crossfade moved on are not a reason to stop it.)
+        if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+            if (outgoing != null) Log.i(TAG, "Fade stopped: seek")
             cancelAll()
         }
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-        if (!switching) dropPrepared()
+        if (!switching) {
+            dropPrepared()
+            dropStarting()
+        }
     }
 
     override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
@@ -230,6 +291,7 @@ class Crossfader(
     }
 
     private companion object {
+        const val TAG = "Crossfade"
         const val MIN_SECONDS = 1
         const val MAX_SECONDS = 12
         const val IDLE_TICK_MS = 250L
@@ -238,5 +300,6 @@ class Crossfader(
         const val MIN_LEAD_MS = 300L
         const val MAX_LATE_MS = 400L
         const val MIN_SONG_EXTRA_MS = 5_000L
+        const val START_TIMEOUT_MS = 1_500L
     }
 }
