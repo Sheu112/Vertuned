@@ -3,6 +3,7 @@ package app.vitune.android.ui.screens.player
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -18,6 +19,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -197,6 +200,8 @@ fun Lyrics(
     }
     var adjustingOffset by remember(mediaId) { mutableStateOf(false) }
     var adjustingGlobalOffset by remember { mutableStateOf(false) }
+    // The lyrics menu reopens on the page it was last left on.
+    var menuPage by rememberSaveable { mutableIntStateOf(MENU_PAGE_TEXT) }
     val lyricsSize = PlayerPreferences.lyricsTextSize
     val lyricsStyle = typography.xs.copy(fontSize = lyricsSize.sp).center.medium
     val wordLyrics = remember(lyrics?.word, wordByWord) {
@@ -720,7 +725,8 @@ fun Lyrics(
                             onMenuLaunch()
                             menuState.display {
                                 Menu {
-                                    // Compact rows: this song's lyrics mode, then the text size
+                                    // The lyrics mode on top, then pages: how the text looks, its
+                                    // timing (synced lyrics only) and where the lyrics come from.
                                     LyricsModeRow(
                                         current = when {
                                             !shouldShowSynchronizedLyrics -> LyricsMode.UNSYNCED
@@ -732,81 +738,95 @@ fun Lyrics(
                                             setMode(it)
                                         }
                                     )
-                                    LyricsSizeRow()
-                                    if (wordByWord) WordFadeRow()
 
-                                    MenuEntry(
-                                        icon = R.drawable.pencil,
-                                        text = stringResource(R.string.edit_lyrics),
-                                        onClick = {
-                                            menuState.hide()
-                                            editing = true
-                                        }
+                                    val pages = if (shouldShowSynchronizedLyrics)
+                                        listOf(MENU_PAGE_TEXT, MENU_PAGE_TIMING, MENU_PAGE_LYRICS)
+                                    else listOf(MENU_PAGE_TEXT, MENU_PAGE_LYRICS)
+                                    val page = menuPage.takeIf { it in pages } ?: MENU_PAGE_TEXT
+                                    MenuTabs(
+                                        titles = pages.map { MENU_PAGE_TITLES.getValue(it) },
+                                        selected = pages.indexOf(page),
+                                        onSelect = { menuPage = pages[it] }
                                     )
 
-                                    MenuEntry(
-                                        icon = R.drawable.sync,
-                                        text = stringResource(R.string.refetch_lyrics),
-                                        enabled = lyrics != null,
-                                        onClick = {
-                                            menuState.hide()
+                                    Column(Modifier.animateContentSize()) {
+                                        when (page) {
+                                            MENU_PAGE_TEXT -> {
+                                                LyricsSizeRow()
+                                                if (wordByWord) WordFadeRow()
+                                            }
 
-                                            transaction {
-                                                runCatching {
-                                                    currentEnsureSongInserted()
+                                            MENU_PAGE_TIMING -> {
+                                                OffsetRow(
+                                                    label = "This song",
+                                                    startTime = lyrics?.startTime ?: 0L,
+                                                    onClick = {
+                                                        menuState.hide()
+                                                        adjustingOffset = true
+                                                    }
+                                                )
+                                                OffsetRow(
+                                                    label = "All songs",
+                                                    startTime = PlayerPreferences.lyricsGlobalOffset,
+                                                    onClick = {
+                                                        menuState.hide()
+                                                        adjustingGlobalOffset = true
+                                                    }
+                                                )
+                                            }
 
-                                                    Database.upsert(
-                                                        if (shouldShowSynchronizedLyrics) Lyrics(
-                                                            songId = mediaId,
-                                                            fixed = lyrics?.fixed,
-                                                            synced = null,
-                                                            word = null,
-                                                            mode = lyrics?.mode
-                                                        ) else Lyrics(
-                                                            songId = mediaId,
-                                                            fixed = null,
-                                                            synced = lyrics?.synced,
-                                                            startTime = lyrics?.startTime,
-                                                            word = lyrics?.word,
-                                                            mode = lyrics?.mode
-                                                        )
-                                                    )
-                                                }
+                                            else -> {
+                                                MenuEntry(
+                                                    icon = R.drawable.pencil,
+                                                    text = stringResource(R.string.edit_lyrics),
+                                                    onClick = {
+                                                        menuState.hide()
+                                                        editing = true
+                                                    }
+                                                )
+
+                                                MenuEntry(
+                                                    icon = R.drawable.sync,
+                                                    text = stringResource(R.string.refetch_lyrics),
+                                                    enabled = lyrics != null,
+                                                    onClick = {
+                                                        menuState.hide()
+
+                                                        transaction {
+                                                            runCatching {
+                                                                currentEnsureSongInserted()
+
+                                                                Database.upsert(
+                                                                    if (shouldShowSynchronizedLyrics) Lyrics(
+                                                                        songId = mediaId,
+                                                                        fixed = lyrics?.fixed,
+                                                                        synced = null,
+                                                                        word = null,
+                                                                        mode = lyrics?.mode
+                                                                    ) else Lyrics(
+                                                                        songId = mediaId,
+                                                                        fixed = null,
+                                                                        synced = lyrics?.synced,
+                                                                        startTime = lyrics?.startTime,
+                                                                        word = lyrics?.word,
+                                                                        mode = lyrics?.mode
+                                                                    )
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                )
+
+                                                if (shouldShowSynchronizedLyrics) MenuEntry(
+                                                    icon = R.drawable.download,
+                                                    text = stringResource(R.string.pick_from_lrclib),
+                                                    onClick = {
+                                                        menuState.hide()
+                                                        picking = true
+                                                    }
+                                                )
                                             }
                                         }
-                                    )
-
-                                    if (shouldShowSynchronizedLyrics) {
-                                        MenuEntry(
-                                            icon = R.drawable.download,
-                                            text = stringResource(R.string.pick_from_lrclib),
-                                            onClick = {
-                                                menuState.hide()
-                                                picking = true
-                                            }
-                                        )
-                                        MenuEntry(
-                                            icon = R.drawable.play_skip_forward,
-                                            text = stringResource(R.string.set_lyrics_start_offset),
-                                            secondaryText = stringResource(
-                                                R.string.set_lyrics_start_offset_description
-                                            ),
-                                            onClick = {
-                                                menuState.hide()
-                                                adjustingOffset = true
-                                            }
-                                        )
-                                        MenuEntry(
-                                            icon = R.drawable.play_skip_forward,
-                                            text = stringResource(R.string.set_lyrics_global_offset),
-                                            secondaryText = stringResource(
-                                                R.string.set_lyrics_global_offset_description
-                                            ),
-                                            onClick = {
-                                                menuState.hide()
-                                                adjustingGlobalOffset = true
-                                            }
-                                        )
                                     }
                                 }
                             }
@@ -973,6 +993,96 @@ private fun LyricsModeRow(current: Int, onPick: (Int) -> Unit) {
                     .padding(vertical = 10.dp)
             )
         }
+    }
+}
+
+// Pages of the lyrics menu.
+private const val MENU_PAGE_TEXT = 0
+private const val MENU_PAGE_TIMING = 1
+private const val MENU_PAGE_LYRICS = 2
+private val MENU_PAGE_TITLES = mapOf(
+    MENU_PAGE_TEXT to "Text",
+    MENU_PAGE_TIMING to "Timing",
+    MENU_PAGE_LYRICS to "Lyrics"
+)
+
+/** Tabs inside the lyrics menu: the chosen one is underlined in the accent colour. */
+@Composable
+private fun MenuTabs(titles: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val (colorPalette, typography) = LocalAppearance.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+    ) {
+        Row(Modifier.padding(horizontal = 24.dp)) {
+            titles.forEachIndexed { i, title ->
+                val on = i == selected
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelect(i) }
+                        .padding(top = 10.dp)
+                ) {
+                    BasicText(
+                        text = title,
+                        style = typography.xs.semiBold.color(
+                            if (on) colorPalette.text else colorPalette.textSecondary
+                        )
+                    )
+                    Box(
+                        Modifier
+                            .padding(top = 8.dp)
+                            .fillMaxWidth(0.5f)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(if (on) colorPalette.accent else Color.Transparent)
+                    )
+                }
+            }
+        }
+        Box(
+            Modifier
+                .padding(horizontal = 24.dp)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(colorPalette.background2)
+        )
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+/** A lyrics offset with its current value; tapping it opens the offset dialog. */
+@Composable
+private fun OffsetRow(label: String, startTime: Long, onClick: () -> Unit) {
+    val (colorPalette, typography) = LocalAppearance.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 12.dp)
+    ) {
+        BasicText(
+            text = label,
+            style = typography.s.medium.color(colorPalette.text),
+            modifier = Modifier.weight(1f)
+        )
+        // Same wording as the offset dialog: positive starts the lyrics later.
+        BasicText(
+            text = when {
+                startTime == 0L -> "Normal"
+                startTime < 0 -> "%.1f s earlier".format(java.util.Locale.ROOT, -startTime / 1000f)
+                else -> "%.1f s later".format(java.util.Locale.ROOT, startTime / 1000f)
+            },
+            style = typography.xs.semiBold.center.color(colorPalette.text),
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(colorPalette.background2)
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        )
     }
 }
 
