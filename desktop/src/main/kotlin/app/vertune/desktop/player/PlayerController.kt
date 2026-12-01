@@ -261,18 +261,29 @@ object PlayerController {
         }
     }
 
+    /**
+     * Like the phone's forceSeekToNext: the skip button always works. After the last song
+     * it goes back to the first one, whatever the repeat setting.
+     */
     fun next() {
+        val q = mutableQueue.value
+        if (q.isEmpty()) return
+        val i = mutableIndex.value
+        playAt(if (i + 1 < q.size) i + 1 else 0)
+    }
+
+    /**
+     * Like the phone's forceSeekToPrevious: after 3 seconds it restarts the song, otherwise it
+     * goes to the previous song, and from the first song it goes to the last one.
+     */
+    fun previous() {
         val q = mutableQueue.value
         val i = mutableIndex.value
         when {
-            i + 1 < q.size -> playAt(i + 1)
-            mutableRepeat.value == Repeat.All && q.isNotEmpty() -> playAt(0)
+            mutablePosition.value > RESTART_THRESHOLD_MS || q.size <= 1 -> seekTo(0)
+            i > 0 -> playAt(i - 1)
+            else -> playAt(q.size - 1)
         }
-    }
-
-    fun previous() {
-        if (mutablePosition.value > RESTART_THRESHOLD_MS || mutableIndex.value <= 0) seekTo(0)
-        else playAt(mutableIndex.value - 1)
     }
 
     fun seekTo(ms: Long) {
@@ -433,7 +444,7 @@ object PlayerController {
             return
         }
         delay(SKIP_AFTER_ERROR_MS)
-        if (mutableIndex.value + 1 < mutableQueue.value.size) next()
+        if (mutableIndex.value + 1 < mutableQueue.value.size || mutableRepeat.value == Repeat.All) next()
         else mutableIsPlaying.value = false
     }
 
