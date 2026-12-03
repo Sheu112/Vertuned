@@ -394,7 +394,10 @@ object PlayerController {
                             crossfade.complete(Unit)
                             break
                         }
-                        delay(CROSSFADE_TICK_MS)
+                        // Look rarely until the fade point is near.
+                        val untilFade = mutableDuration.value -
+                            (crossfadeMs() * AudioEffects.speed()).toLong() - s.positionMs
+                        delay(if (untilFade > 2_000) 500L else CROSSFADE_TICK_MS)
                     }
                 }
                 // The song counts as loaded once sound starts coming out.
