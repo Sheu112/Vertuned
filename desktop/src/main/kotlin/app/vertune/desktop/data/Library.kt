@@ -90,9 +90,55 @@ object Library {
                 )
                 st.executeUpdate("CREATE INDEX IF NOT EXISTS Event_songId ON Event(songId)")
                 st.executeUpdate("CREATE INDEX IF NOT EXISTS Event_timestamp ON Event(timestamp)")
+                // Every artist on each song (the phone's SongArtistMap), so collaborations count for each artist.
+                st.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS SongArtist (
+                        songId TEXT NOT NULL,
+                        artistId TEXT NOT NULL,
+                        PRIMARY KEY (songId, artistId)
+                    )
+                    """.trimIndent()
+                )
+                st.executeUpdate("CREATE INDEX IF NOT EXISTS SongArtist_artistId ON SongArtist(artistId)")
+                st.executeUpdate("CREATE TABLE IF NOT EXISTS Artist (id TEXT PRIMARY KEY NOT NULL, name TEXT, thumbnail TEXT)")
+            }
+            fillArtists(this)
+        }
+    }
+
+    /**
+     * Links songs saved before artists were tracked (or restored from an older backup) to their
+     * main artist, and names artists that have no name yet. Safe to run any number of times.
+     */
+    private fun fillArtists(c: Connection) = c.createStatement().use { st ->
+        st.executeUpdate("INSERT OR IGNORE INTO SongArtist (songId, artistId) SELECT id, artistId FROM Song WHERE artistId IS NOT NULL")
+        st.executeUpdate(
+            "INSERT OR IGNORE INTO Artist (id, name, thumbnail) " +
+                "SELECT id, title, thumbnail FROM Bookmark WHERE kind = '$BOOKMARK_ARTIST'"
+        )
+        // Older songs only kept the whole artists line ("A & B"); its first name belongs to the main artist.
+        val unnamed = st.executeQuery(
+            """
+            SELECT Song.artistId, Song.artists FROM Song
+            LEFT JOIN Artist ON Artist.id = Song.artistId
+            WHERE Song.artistId IS NOT NULL AND Song.artists IS NOT NULL AND (Artist.id IS NULL OR Artist.name IS NULL)
+            GROUP BY Song.artistId
+            """.trimIndent()
+        ).use { rs -> buildList { while (rs.next()) add(rs.getString(1) to rs.getString(2)) } }
+        if (unnamed.isNotEmpty()) c.prepareStatement(
+            "INSERT INTO Artist (id, name) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name = COALESCE(name, excluded.name)"
+        ).use { ps ->
+            for ((id, artists) in unnamed) {
+                ps.setString(1, id)
+                ps.setString(2, firstArtistName(artists))
+                ps.executeUpdate()
             }
         }
     }
+
+    private fun firstArtistName(artists: String): String =
+        artists.split(" & ", ", ", " x ", " feat. ", " ft. ").first().trim().ifEmpty { artists }
 
     private val mutableVersion = MutableStateFlow(0)
 
@@ -131,7 +177,38 @@ object Library {
             st.setInt(9, if (track.explicit) 1 else 0)
             st.executeUpdate()
         }
+        val credits = track.artistCredits.ifEmpty {
+            listOfNotNull(track.artistId?.let { ArtistCredit(it, track.artists?.let(::firstArtistName)) })
+        }
+        if (credits.isNotEmpty()) {
+            connection.prepareStatement(
+                "INSERT INTO Artist (id, name) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name = COALESCE(name, excluded.name)"
+            ).use { st ->
+                for (c in credits) {
+                    st.setString(1, c.id); st.setString(2, c.name); st.executeUpdate()
+                }
+            }
+            connection.prepareStatement("INSERT OR IGNORE INTO SongArtist (songId, artistId) VALUES (?, ?)").use { st ->
+                for (c in credits) {
+                    st.setString(1, track.id); st.setString(2, c.id); st.executeUpdate()
+                }
+            }
+        }
         changed()
+    }
+
+    /** Saves the name and picture shown on an artist's page, for the top artists list. */
+    @Synchronized
+    fun updateArtist(id: String, name: String?, thumbnail: String?) {
+        connection.prepareStatement(
+            """
+            INSERT INTO Artist (id, name, thumbnail) VALUES (?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET name = COALESCE(excluded.name, name), thumbnail = COALESCE(excluded.thumbnail, thumbnail)
+            """.trimIndent()
+        ).use { st ->
+            st.setString(1, id); st.setString(2, name); st.setString(3, thumbnail)
+            st.executeUpdate()
+        }
     }
 
     @Synchronized
@@ -203,6 +280,62 @@ object Library {
             }
         }
     }
+
+    data class TopArtist(val id: String, val name: String?, val thumbnail: String?, val listenedMs: Long, val songs: Int)
+
+    /**
+     * The most listened artists, by total listening time. A collaboration counts in full for
+     * every artist on it. [sinceMs] limits it to a recent period.
+     */
+    @Synchronized
+    fun topArtists(limit: Int = 50, sinceMs: Long? = null): List<TopArtist> {
+        val where = if (sinceMs != null) "WHERE Event.timestamp >= ?" else ""
+        return connection.prepareStatement(
+            """
+            SELECT SongArtist.artistId AS id, Artist.name AS name, Artist.thumbnail AS artistThumbnail,
+                SUM(Event.playTime) AS listened, COUNT(DISTINCT Event.songId) AS songs,
+                (
+                    SELECT s.thumbnail FROM SongArtist m JOIN Song s ON s.id = m.songId
+                    JOIN Event e ON e.songId = s.id
+                    WHERE m.artistId = SongArtist.artistId AND s.thumbnail IS NOT NULL
+                    GROUP BY s.id ORDER BY SUM(e.playTime) DESC LIMIT 1
+                ) AS songThumbnail
+            FROM Event
+            JOIN SongArtist ON SongArtist.songId = Event.songId
+            LEFT JOIN Artist ON Artist.id = SongArtist.artistId
+            $where
+            GROUP BY SongArtist.artistId
+            ORDER BY listened DESC
+            LIMIT $limit
+            """.trimIndent()
+        ).use { st ->
+            if (sinceMs != null) st.setLong(1, sinceMs)
+            st.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(
+                        TopArtist(
+                            id = rs.getString("id"),
+                            name = rs.getString("name"),
+                            thumbnail = rs.getString("artistThumbnail") ?: rs.getString("songThumbnail"),
+                            listenedMs = rs.getLong("listened"),
+                            songs = rs.getInt("songs")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /** How long you listened to one artist, collaborations included. */
+    @Synchronized
+    fun artistListenedMs(artistId: String): Long =
+        connection.prepareStatement(
+            "SELECT COALESCE(SUM(Event.playTime), 0) FROM Event JOIN SongArtist ON SongArtist.songId = Event.songId " +
+                "WHERE SongArtist.artistId = ?"
+        ).use { st ->
+            st.setString(1, artistId)
+            st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+        }
 
     @Synchronized
     fun totalListenedMs(sinceMs: Long? = null): Long =
@@ -512,7 +645,7 @@ object Library {
         connection.createStatement().use { it.executeUpdate("VACUUM INTO '${target.absolutePath.replace("'", "''")}'") }
     }
 
-    private val RESTORED_TABLES = listOf("Song", "Event", "Playlist", "SongPlaylistMap", "Lyrics", "SearchQuery", "Bookmark")
+    private val RESTORED_TABLES = listOf("Song", "Event", "Playlist", "SongPlaylistMap", "Lyrics", "SearchQuery", "Bookmark", "SongArtist", "Artist")
 
     /** True if [file] is a backup made by the phone app (its tables are laid out differently). */
     @Synchronized
@@ -552,11 +685,16 @@ object Library {
                 try {
                     for (table in RESTORED_TABLES) {
                         val shared = columns(st, "backup", table).intersect(columns(st, "main", table).toSet())
-                        if (shared.isEmpty()) continue
+                        if (shared.isEmpty()) {
+                            // An older backup has no artist links: drop this library's, they get rebuilt below.
+                            if (table == "SongArtist") st.executeUpdate("DELETE FROM SongArtist")
+                            continue
+                        }
                         val cols = shared.joinToString(", ")
                         st.executeUpdate("DELETE FROM $table")
                         st.executeUpdate("INSERT OR IGNORE INTO $table ($cols) SELECT $cols FROM backup.$table")
                     }
+                    fillArtists(connection)
                     connection.commit()
                 } catch (e: Exception) {
                     connection.rollback()
@@ -688,6 +826,24 @@ object Library {
                             "SELECT id, 'artist', name, NULL, thumbnailUrl, bookmarkedAt FROM phone.Artist WHERE bookmarkedAt IS NOT NULL"
                     )
                 }
+                // Every artist on each song, so collaborations count for all of them, as on the phone.
+                if (phoneHas("SongArtistMap")) runCatching {
+                    st.executeUpdate(
+                        "INSERT OR IGNORE INTO SongArtist (songId, artistId) " +
+                            "SELECT songId, artistId FROM phone.SongArtistMap WHERE songId IN (SELECT id FROM Song)"
+                    )
+                }
+                if (phoneHas("Artist")) runCatching {
+                    st.executeUpdate(
+                        """
+                        INSERT INTO Artist (id, name, thumbnail)
+                        SELECT id, name, thumbnailUrl FROM phone.Artist WHERE id IN (SELECT artistId FROM SongArtist)
+                        ON CONFLICT(id) DO UPDATE SET name = COALESCE(excluded.name, name),
+                            thumbnail = COALESCE(excluded.thumbnail, thumbnail)
+                        """.trimIndent()
+                    )
+                }
+                fillArtists(connection)
                 return songs to events
             } finally {
                 st.executeUpdate("DETACH DATABASE phone")

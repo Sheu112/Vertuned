@@ -154,6 +154,9 @@ object PlayerController {
                     .put("id", t.id).put("title", t.title).put("artists", t.artists).put("artistId", t.artistId)
                     .put("album", t.album).put("albumId", t.albumId).put("thumbnail", t.thumbnail)
                     .put("durationText", t.durationText).put("explicit", t.explicit)
+                    .put("artistCredits", org.json.JSONArray(t.artistCredits.map { c ->
+                        org.json.JSONObject().put("id", c.id).put("name", c.name)
+                    }))
             }))
         Settings.savedQueue.value = json.toString()
     }
@@ -174,7 +177,13 @@ object PlayerController {
                     albumId = o.optString("albumId").ifBlank { null },
                     thumbnail = o.optString("thumbnail").ifBlank { null },
                     durationText = o.optString("durationText").ifBlank { null },
-                    explicit = o.optBoolean("explicit")
+                    explicit = o.optBoolean("explicit"),
+                    artistCredits = o.optJSONArray("artistCredits")?.let { credits ->
+                        (0 until credits.length()).map { j ->
+                            val c = credits.getJSONObject(j)
+                            app.vertune.desktop.data.ArtistCredit(c.getString("id"), c.optString("name").ifBlank { null })
+                        }
+                    }.orEmpty()
                 )
             }
             val i = json.optInt("index", 0)

@@ -1,9 +1,11 @@
 package app.vitune.android.ui.screens.builtinplaylist
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -20,14 +22,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.unit.dp
 import app.vitune.android.Database
 import app.vitune.android.LocalPlayerAwareWindowInsets
 import app.vitune.android.LocalPlayerServiceBinder
 import app.vitune.android.R
 import app.vitune.android.models.Song
+import app.vitune.android.models.ArtistWithPlayTime
 import app.vitune.android.preferences.DataPreferences
 import app.vitune.android.ui.components.LocalMenuState
 import app.vitune.android.ui.components.themed.FloatingActionsContainerWithScrollToTop
@@ -36,7 +41,9 @@ import app.vitune.android.ui.components.themed.InHistoryMediaItemMenu
 import app.vitune.android.ui.components.themed.NonQueuedMediaItemMenu
 import app.vitune.android.ui.components.themed.SecondaryTextButton
 import app.vitune.android.ui.components.themed.ValueSelectorDialog
+import app.vitune.android.ui.items.ArtistItem
 import app.vitune.android.ui.items.SongItem
+import app.vitune.android.ui.screens.artistRoute
 import app.vitune.android.ui.screens.home.HeaderSongSortBy
 import app.vitune.android.utils.PlaylistDownloadIcon
 import app.vitune.android.utils.asMediaItem
@@ -87,6 +94,20 @@ fun BuiltInPlaylistSongs(
             if (period.duration == null) Database.totalPlayTimeMs()
             else Database.totalPlayTimeMs(period = period.duration.inWholeMilliseconds)
         }.distinctUntilChanged().collect { totalPlayTime = it }
+    }
+
+    // "My top" can also list your top artists (collaborations count for every artist on them)
+    var showArtists by rememberSaveable { mutableStateOf(false) }
+    var topArtists by persistList<ArtistWithPlayTime>("${builtInPlaylist.name}/artists")
+
+    if (builtInPlaylist == BuiltInPlaylist.Top) LaunchedEffect(Unit) {
+        combine(
+            flow = topListPeriodProperty.stateFlow,
+            flow2 = topListLengthProperty.stateFlow
+        ) { period, length -> period to length }.flatMapLatest { [period, length] ->
+            if (period.duration == null) Database.topArtists(limit = length)
+            else Database.topArtists(limit = length, period = period.duration.inWholeMilliseconds)
+        }.distinctUntilChanged().collect { topArtists = it.toImmutableList() }
     }
 
     var sortBy by rememberSaveable(stateSaver = enumSaver()) { mutableStateOf(SongSortBy.DateAdded) }
@@ -219,21 +240,53 @@ fun BuiltInPlaylistSongs(
                 contentType = 1
             ) {
                 val time = formatListeningTime(totalPlayTime)
-                BasicText(
-                    text = if (topListPeriod.duration == null)
-                        stringResource(R.string.format_listened_total, time)
-                    else stringResource(
-                        R.string.format_listened_in_period,
-                        time,
-                        topListPeriod.displayName().lowercase()
-                    ),
-                    style = typography.xs.secondary.semiBold,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp)
+                ) {
+                    BasicText(
+                        text = if (topListPeriod.duration == null)
+                            stringResource(R.string.format_listened_total, time)
+                        else stringResource(
+                            R.string.format_listened_in_period,
+                            time,
+                            topListPeriod.displayName().lowercase()
+                        ),
+                        style = typography.xs.secondary.semiBold,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    SecondaryTextButton(
+                        text = stringResource(if (showArtists) R.string.show_songs else R.string.show_artists),
+                        onClick = { showArtists = !showArtists }
+                    )
+                }
+            }
+
+            if (builtInPlaylist == BuiltInPlaylist.Top && showArtists) itemsIndexed(
+                items = topArtists,
+                key = { _, item -> "artist/${item.artist.id}" },
+                contentType = { _, _ -> "artist" }
+            ) { index, item ->
+                val songCount = pluralStringResource(
+                    R.plurals.song_count_plural,
+                    item.songCount,
+                    item.songCount
+                )
+
+                ArtistItem(
+                    thumbnailUrl = item.artist.thumbnailUrl ?: item.songThumbnailUrl,
+                    name = "${index + 1}. ${item.artist.name ?: stringResource(R.string.unknown)}",
+                    subscribersCount = "${formatListeningTime(item.playTimeMs)} • $songCount",
+                    thumbnailSize = Dimensions.thumbnails.song,
+                    modifier = Modifier
+                        .clickable { artistRoute.global(item.artist.id) }
+                        .animateItem()
                 )
             }
 
-            itemsIndexed(
+            if (!(builtInPlaylist == BuiltInPlaylist.Top && showArtists)) itemsIndexed(
                 items = songs,
                 key = { _, song -> song.id },
                 contentType = { _, song -> song }

@@ -317,8 +317,15 @@ private fun BookmarkButton(bookmark: Library.Bookmark) {
 @Composable
 fun ArtistScreen(browseId: String, nav: Navigator) {
     val page = rememberLoad(browseId) { Innertube.artistPage(BrowseBody(browseId = browseId))?.getOrNull() }
+    val listened = rememberLibrary(browseId) { Library.artistListenedMs(browseId) } ?: 0L
     page.Show { artist ->
         val songs = artist.songs?.mapNotNull { it.toTrack() }.orEmpty()
+        // Remember the artist's name and picture for the top artists list
+        LaunchedEffect(browseId) {
+            withContext(Dispatchers.IO) {
+                runCatching { Library.updateArtist(browseId, artist.name, artist.thumbnail?.size(544)) }
+            }
+        }
         Box(Modifier.fillMaxSize()) {
             ThumbnailLayout(artist.thumbnail?.size(1000), round = true) {
                 item {
@@ -331,6 +338,14 @@ fun ArtistScreen(browseId: String, nav: Navigator) {
                         songs.firstOrNull()?.let { first -> SecondaryTextButton("Start radio", { PlayerController.playWithRadio(first) }) }
                         SecondaryTextButton("Play", { PlayerController.play(songs) }, enabled = songs.isNotEmpty())
                     }
+                }
+                // How long you listened to this artist, collaborations included (like the phone)
+                if (listened > 0) item {
+                    BasicText(
+                        "Listened ${formatListened(listened)} in total",
+                        style = Type.xs.semiBold.color(LocalPalette.current.textSecondary),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
                 }
                 if (songs.isNotEmpty()) {
                     item { SectionTitle("Songs", Modifier.padding(start = 8.dp)) }
@@ -363,7 +378,19 @@ fun ArtistScreen(browseId: String, nav: Navigator) {
 // ---------------------------------------------------------------- Built-in playlists
 
 @Composable
-private fun BuiltInPage(title: String, tracks: List<Track>?, empty: String, nav: Navigator, info: String? = null, headerExtra: @Composable () -> Unit = {}, trailing: (Track) -> String? = { it.durationText }, subtitle: (Int, Track) -> String? = { _, t -> t.artists }) {
+private fun BuiltInPage(
+    title: String,
+    tracks: List<Track>?,
+    empty: String,
+    nav: Navigator,
+    info: String? = null,
+    headerExtra: @Composable () -> Unit = {},
+    trailing: (Track) -> String? = { it.durationText },
+    subtitle: (Int, Track) -> String? = { _, t -> t.artists },
+    infoLeading: (@Composable () -> Unit)? = null,
+    // Shown instead of the songs when set (My top's artists view)
+    body: (LazyListScope.() -> Unit)? = null
+) {
     Box(Modifier.fillMaxSize()) {
         LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp)) {
             item {
@@ -374,14 +401,22 @@ private fun BuiltInPage(title: String, tracks: List<Track>?, empty: String, nav:
                     headerExtra()
                 }
             }
-            if (info != null) item {
-                BasicText(
-                    info,
-                    style = Type.xs.semiBold.color(LocalPalette.current.textSecondary).copy(textAlign = TextAlign.End),
+            if (info != null || infoLeading != null) item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                )
+                ) {
+                    infoLeading?.invoke()
+                    BasicText(
+                        info.orEmpty(),
+                        style = Type.xs.semiBold.color(LocalPalette.current.textSecondary).copy(textAlign = TextAlign.End),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
             when {
+                body != null && !tracks.isNullOrEmpty() -> body()
                 tracks == null -> item { Loading() }
                 tracks.isEmpty() -> item { Message(empty) }
                 else -> itemsIndexed(tracks) { i, t ->
@@ -446,6 +481,9 @@ fun TopScreen(nav: Navigator) {
     val top = rememberLibrary(period, topLength) { Library.top(topLength, since) }
     val total = rememberLibrary(period) { Library.totalListenedMs(since) } ?: 0L
     val byId = top?.associateBy { it.track.id }.orEmpty()
+    // Top artists: a collaboration counts in full for every artist on it
+    var showArtists by remember { mutableStateOf(false) }
+    val artists = if (showArtists) rememberLibrary(period, topLength) { Library.topArtists(topLength, since) } else null
 
     BuiltInPage(
         title = str("format_my_top_playlist", "My top $topLength", topLength),
@@ -461,8 +499,51 @@ fun TopScreen(nav: Navigator) {
         subtitle = { i, t ->
             val plays = byId[t.id]?.plays ?: 0
             "#${i + 1}  •  " + listOfNotNull(t.artists, "$plays ${if (plays == 1) "play" else "plays"}").joinToString(" • ")
+        },
+        infoLeading = if (top.isNullOrEmpty()) null else {
+            {
+                PeriodChip("Songs", !showArtists) { showArtists = false }
+                PeriodChip("Artists", showArtists) { showArtists = true }
+            }
+        },
+        body = if (!showArtists) null else {
+            {
+                if (artists == null) item { Loading() }
+                else itemsIndexed(artists, key = { _, a -> a.id }) { i, a -> TopArtistRow(i, a, nav) }
+            }
         }
     )
+}
+
+@Composable
+private fun TopArtistRow(index: Int, artist: Library.TopArtist, nav: Navigator) {
+    val palette = LocalPalette.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .hoverHighlight()
+            .clickable { nav.go(Screen.Artist(artist.id)) }
+            .padding(vertical = Dimens.itemPadding, horizontal = Dimens.itemPadding)
+    ) {
+        Thumbnail(artist.thumbnail, Dimens.songThumbnail, CircleShape)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            BasicText(
+                artist.name ?: "Unknown artist",
+                style = Type.xs.semiBold.color(palette.text),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            BasicText(
+                "#${index + 1}  •  ${artist.songs} ${if (artist.songs == 1) "song" else "songs"}",
+                style = Type.xs.semiBold.color(palette.textSecondary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        BasicText(formatListened(artist.listenedMs), style = Type.xxs.semiBold.color(palette.textSecondary), maxLines = 1)
+    }
 }
 
 @Composable
