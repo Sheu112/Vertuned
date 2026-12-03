@@ -12,7 +12,9 @@ data class Track(
     val albumId: String? = null,
     val thumbnail: String? = null,
     val durationText: String? = null,
-    val explicit: Boolean = false
+    val explicit: Boolean = false,
+    /** Every artist credited on the song (more than one for collaborations), like the phone's SongArtistMap. */
+    val artistCredits: List<ArtistCredit> = emptyList()
 ) {
     /** A bigger version of the artwork, for the player and Discord. */
     val largeThumbnail: String? get() = thumbnailSized(544)
@@ -48,6 +50,9 @@ data class Track(
     }
 }
 
+/** One artist credited on a song: their YouTube Music channel id and name. */
+data class ArtistCredit(val id: String, val name: String?)
+
 fun Innertube.SongItem.toTrack(): Track? {
     val id = info?.endpoint?.videoId ?: return null
     return Track(
@@ -60,6 +65,9 @@ fun Innertube.SongItem.toTrack(): Track? {
         albumId = album?.endpoint?.browseId,
         thumbnail = thumbnail?.size(226),
         durationText = durationText,
-        explicit = explicit
+        explicit = explicit,
+        artistCredits = authors.orEmpty()
+            .mapNotNull { a -> a.endpoint?.browseId?.let { ArtistCredit(it, a.name?.trim()?.takeIf(String::isNotEmpty)) } }
+            .distinctBy { it.id }
     )
 }

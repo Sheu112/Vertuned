@@ -44,6 +44,7 @@ import app.vitune.android.DatabaseInitializer.From31To32Migration
 import app.vitune.android.DatabaseInitializer.From8To9Migration
 import app.vitune.android.models.Album
 import app.vitune.android.models.Artist
+import app.vitune.android.models.ArtistWithPlayTime
 import app.vitune.android.models.Event
 import app.vitune.android.models.EventWithSong
 import app.vitune.android.models.Format
@@ -713,6 +714,59 @@ interface DatabaseAccessor {
         """
     )
     fun totalPlayTimeMs(now: Long = System.currentTimeMillis(), period: Long): Flow<Long>
+
+    // Listening time per artist. A collaboration counts in full for every artist credited on it.
+
+    @Query(
+        """
+        SELECT COALESCE(SUM(Song.totalPlayTimeMs), 0) FROM Song
+        JOIN SongArtistMap ON Song.id = SongArtistMap.songId
+        WHERE SongArtistMap.artistId = :artistId
+        """
+    )
+    fun artistPlayTimeMs(artistId: String): Flow<Long>
+
+    @Query(
+        """
+        SELECT Artist.*, SUM(Song.totalPlayTimeMs) AS playTimeMs, COUNT(Song.id) AS songCount,
+        (
+            SELECT s.thumbnailUrl FROM SongArtistMap m JOIN Song s ON s.id = m.songId
+            WHERE m.artistId = Artist.id AND s.thumbnailUrl IS NOT NULL
+            ORDER BY s.totalPlayTimeMs DESC LIMIT 1
+        ) AS songThumbnailUrl
+        FROM Artist
+        JOIN SongArtistMap ON SongArtistMap.artistId = Artist.id
+        JOIN Song ON Song.id = SongArtistMap.songId
+        WHERE Song.totalPlayTimeMs > 0 AND Song.id NOT LIKE '$LOCAL_KEY_PREFIX%'
+        GROUP BY Artist.id
+        ORDER BY playTimeMs DESC
+        LIMIT :limit
+        """
+    )
+    fun topArtists(limit: Int): Flow<List<ArtistWithPlayTime>>
+
+    @Query(
+        """
+        SELECT Artist.*, SUM(Event.playTime) AS playTimeMs, COUNT(DISTINCT Event.songId) AS songCount,
+        (
+            SELECT s.thumbnailUrl FROM SongArtistMap m JOIN Song s ON s.id = m.songId
+            WHERE m.artistId = Artist.id AND s.thumbnailUrl IS NOT NULL
+            ORDER BY s.totalPlayTimeMs DESC LIMIT 1
+        ) AS songThumbnailUrl
+        FROM Event
+        JOIN SongArtistMap ON SongArtistMap.songId = Event.songId
+        JOIN Artist ON Artist.id = SongArtistMap.artistId
+        WHERE (:now - Event.timestamp) <= :period AND Event.songId NOT LIKE '$LOCAL_KEY_PREFIX%'
+        GROUP BY Artist.id
+        ORDER BY playTimeMs DESC
+        LIMIT :limit
+        """
+    )
+    fun topArtists(
+        limit: Int,
+        now: Long = System.currentTimeMillis(),
+        period: Long
+    ): Flow<List<ArtistWithPlayTime>>
 
     @Transaction
     @Query("SELECT * FROM Event ORDER BY timestamp DESC")
