@@ -376,6 +376,8 @@ private fun PlayerSettings() = SettingsCategoryScreen(str("player", "Player")) {
     val skipOnError = Setting(Settings.skipOnError)
     val skipSilence = Setting(Settings.skipSilence)
     val minimumSilence = Setting(Settings.minimumSilenceMs)
+    val crossfade = Setting(Settings.crossfade)
+    val crossfadeSeconds = Setting(Settings.crossfadeSeconds)
     val loudness = Setting(Settings.loudnessNormalization)
     val baseGain = Setting(Settings.loudnessBaseGain)
     val bassBoost = Setting(Settings.bassBoost)
@@ -407,6 +409,19 @@ private fun PlayerSettings() = SettingsCategoryScreen(str("player", "Player")) {
             minimumSilence.toFloat().coerceIn(1f, 2000f), 1f..2000f,
             onSlideComplete = { Settings.minimumSilenceMs.value = it.toLong(); reloadAudio() },
             toDisplay = { str("format_ms", "%1\$s ms", it.toLong()) }
+        )
+        SwitchSettingsEntry(
+            str("crossfade", "Crossfade"),
+            str("crossfade_description", "Fade the end of a song into the start of the next one when it changes by itself"),
+            crossfade
+        ) { Settings.crossfade.value = it }
+        if (crossfade) SliderSettingsEntry(
+            str("crossfade_length", "Crossfade length"),
+            str("crossfade_length_description", "How long both songs overlap"),
+            crossfadeSeconds.toFloat().coerceIn(1f, 12f), 1f..12f,
+            onSlideComplete = { Settings.crossfadeSeconds.value = kotlin.math.round(it).toInt() },
+            toDisplay = { str("format_crossfade_seconds", "%1\$s s", kotlin.math.round(it).toInt()) },
+            steps = 10
         )
         SwitchSettingsEntry(
             str("loudness_normalization", "Loudness normalization"),

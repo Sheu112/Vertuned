@@ -302,6 +302,11 @@
     <string name="audio">Audio</string>
     <string name="skip_silence">Skip silence</string>
     <string name="skip_silence_description">Skip silent parts during playback</string>
+    <string name="crossfade">Crossfade</string>
+    <string name="crossfade_description">Fade the end of a song into the start of the next one when it changes by itself</string>
+    <string name="crossfade_length">Crossfade length</string>
+    <string name="crossfade_length_description">How long both songs overlap</string>
+    <string name="format_crossfade_seconds">%1$s s</string>
     <string name="minimum_silence_length">Minimum silence length</string>
     <string name="minimum_silence_length_description">The minimum time the audio has to be silent to get skipped</string>
     <string name="minimum_silence_length_warning">Player has to be restarted for the changes to be effective!</string>
