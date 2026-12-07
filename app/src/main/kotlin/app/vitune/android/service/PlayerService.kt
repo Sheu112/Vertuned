@@ -407,8 +407,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             subscribe(DiscordPreferences.tokenProperty) { maybeConfigureDiscordPresence() }
             subscribe(DiscordPreferences.applicationIdProperty) { maybeConfigureDiscordPresence() }
             subscribe(DiscordPreferences.pauseOnMobileDataProperty) { maybeConfigureDiscordPresence() }
+            // Runs on the IO dispatcher, but maybeConfigureDiscordPresence reads the player,
+            // which may only be touched on the main thread, so hop there first.
             launch {
-                DiscordPresence.onMobileData.collect { maybeConfigureDiscordPresence() }
+                DiscordPresence.onMobileData.collect { handler.post { maybeConfigureDiscordPresence() } }
             }
             launch { DiscordPresence.status.collect { onDiscordStatusChanged(it) } }
             registerNetworkCallback()
