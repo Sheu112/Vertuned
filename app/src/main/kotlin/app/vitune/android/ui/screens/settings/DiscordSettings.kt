@@ -90,10 +90,12 @@ fun DiscordSettingsGroup() = SettingsGroup(
 
     if (DiscordPreferences.enabled) {
         val status by DiscordPresence.status.collectAsState()
+        val onMobileData by DiscordPresence.onMobileData.collectAsState()
         SettingsEntry(
             title = stringResource(R.string.discord_status),
             text = stringResource(
-                when (status) {
+                if (DiscordPreferences.pauseOnMobileData && onMobileData) R.string.discord_status_paused_mobile_data
+                else when (status) {
                     DiscordPresence.Status.Off -> R.string.discord_status_off
                     DiscordPresence.Status.Connecting -> R.string.discord_status_connecting
                     DiscordPresence.Status.Connected -> R.string.discord_status_connected
@@ -102,6 +104,13 @@ fun DiscordSettingsGroup() = SettingsGroup(
                 }
             ),
             onClick = { }
+        )
+
+        SwitchSettingsEntry(
+            title = stringResource(R.string.discord_pause_on_mobile_data),
+            text = stringResource(R.string.discord_pause_on_mobile_data_description),
+            isChecked = DiscordPreferences.pauseOnMobileData,
+            onCheckedChange = { DiscordPreferences.pauseOnMobileData = it }
         )
     }
 

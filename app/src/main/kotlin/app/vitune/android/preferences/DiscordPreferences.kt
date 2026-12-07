@@ -15,6 +15,10 @@ object DiscordPreferences : PreferencesHolder(Dependencies.application, "discord
     val tokenProperty = string("")
     var token by tokenProperty
 
+    /** Disconnect from Discord while the phone is on mobile data, to save the data allowance. */
+    val pauseOnMobileDataProperty = boolean(false)
+    var pauseOnMobileData by pauseOnMobileDataProperty
+
     /**
      * ID of an application created at https://discord.com/developers/applications.
      * Needed for album art; without it the presence still shows, just without images.

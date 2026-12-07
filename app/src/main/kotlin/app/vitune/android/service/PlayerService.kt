@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -405,6 +406,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             subscribe(DiscordPreferences.enabledProperty) { maybeConfigureDiscordPresence() }
             subscribe(DiscordPreferences.tokenProperty) { maybeConfigureDiscordPresence() }
             subscribe(DiscordPreferences.applicationIdProperty) { maybeConfigureDiscordPresence() }
+            subscribe(DiscordPreferences.pauseOnMobileDataProperty) { maybeConfigureDiscordPresence() }
+            launch {
+                DiscordPresence.onMobileData.collect { maybeConfigureDiscordPresence() }
+            }
             launch { DiscordPresence.status.collect { onDiscordStatusChanged(it) } }
             registerNetworkCallback()
 
@@ -551,6 +556,18 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             override fun onAvailable(network: Network) {
                 if (DiscordPreferences.enabled) discordPresence.onNetworkAvailable()
             }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                // A VPN still reports the transport underneath it, so this works with a VPN too.
+                DiscordPresence.onMobileData.value =
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                        !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                        !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            }
+
+            override fun onLost(network: Network) {
+                DiscordPresence.onMobileData.value = false
+            }
         }
         runCatching { connectivityManager.registerDefaultNetworkCallback(callback) }
             .onSuccess { networkCallback = callback }
@@ -613,7 +630,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         if (token.isEmpty()) "" else token.hashCode().toUInt().toString(16)
 
     private fun maybeConfigureDiscordPresence() {
-        val enabled = DiscordPreferences.enabled && DiscordPreferences.token.isNotBlank()
+        val enabled = DiscordPreferences.enabled && DiscordPreferences.token.isNotBlank() &&
+            !isDiscordPausedForMobileData
         discordPresence.configure(
             token = if (enabled) DiscordPreferences.token else null,
             applicationId = DiscordPreferences.applicationId
@@ -621,8 +639,11 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         if (enabled) updateDiscordPresence()
     }
 
+    private val isDiscordPausedForMobileData
+        get() = DiscordPreferences.pauseOnMobileData && DiscordPresence.onMobileData.value
+
     private fun updateDiscordPresence() {
-        if (!DiscordPreferences.enabled) return
+        if (!DiscordPreferences.enabled || isDiscordPausedForMobileData) return
 
         val mediaItem = player.currentMediaItem
         val title = player.mediaMetadata.title?.toString()
