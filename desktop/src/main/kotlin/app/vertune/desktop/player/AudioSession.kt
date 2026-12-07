@@ -33,6 +33,10 @@ class AudioSession(
             synchronized(lock) { lock.notifyAll() }
         }
 
+    /** Extra volume from 0 to 1, used by crossfade to fade this song in or out. */
+    @Volatile
+    var fadeGain = 1f
+
     @Volatile
     private var stopped = false
 
@@ -184,7 +188,7 @@ class AudioSession(
     }
 
     private fun applyVolume(buffer: ByteArray, length: Int) {
-        val v = volume().coerceIn(0f, 1f)
+        val v = (volume() * fadeGain).coerceIn(0f, 1f)
         if (v >= 0.999f) return
         val gain = v * v // sounds more natural than a straight line
         var i = 0

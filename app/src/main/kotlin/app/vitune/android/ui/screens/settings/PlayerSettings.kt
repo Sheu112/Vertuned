@@ -26,6 +26,7 @@ import app.vitune.android.ui.components.themed.SecondaryTextButton
 import app.vitune.android.ui.screens.Route
 import app.vitune.android.utils.rememberEqualizerLauncher
 import app.vitune.core.ui.utils.isAtLeastAndroid6
+import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
 @Route
@@ -108,6 +109,28 @@ fun PlayerSettings() = with(PlayerPreferences) {
                         range = 1f..2000f
                     )
                 }
+            }
+
+            SwitchSettingsEntry(
+                title = stringResource(R.string.crossfade),
+                text = stringResource(R.string.crossfade_description),
+                isChecked = crossfadeEnabled,
+                onCheckedChange = { crossfadeEnabled = it }
+            )
+
+            AnimatedVisibility(visible = crossfadeEnabled) {
+                var newValue by remember(crossfadeSeconds) { mutableFloatStateOf(crossfadeSeconds.toFloat()) }
+
+                SliderSettingsEntry(
+                    title = stringResource(R.string.crossfade_length),
+                    text = stringResource(R.string.crossfade_length_description),
+                    state = newValue,
+                    onSlide = { newValue = it },
+                    onSlideComplete = { crossfadeSeconds = newValue.roundToInt() },
+                    toDisplay = { stringResource(R.string.format_crossfade_seconds, it.roundToInt()) },
+                    range = 1f..12f,
+                    steps = 10
+                )
             }
 
             SwitchSettingsEntry(

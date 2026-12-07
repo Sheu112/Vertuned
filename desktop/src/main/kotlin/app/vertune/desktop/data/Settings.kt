@@ -111,6 +111,8 @@ object Settings {
     val skipOnError = boolean("player.skipOnError", false)
     val skipSilence = boolean("player.skipSilence", false)
     val minimumSilenceMs = long("player.minimumSilenceMs", 2000L)
+    val crossfade = boolean("player.crossfade", false)
+    val crossfadeSeconds = int("player.crossfadeSeconds", 5)
     val loudnessNormalization = boolean("player.loudnessNormalization", false)
     val loudnessBaseGain = float("player.loudnessBaseGain", 5f)
     val bassBoost = boolean("player.bassBoost", false)
