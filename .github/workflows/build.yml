@@ -128,7 +128,9 @@ jobs:
           mkdir -p "$dir"
           # The folder version of yt-dlp starts much faster than the single .exe, which unpacks itself every time.
           curl -fsSL -o ytdlp.zip https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_win.zip
-          mkdir ytdlp && unzip -q ytdlp.zip -d ytdlp && rm ytdlp.zip
+          # The Windows runner image no longer has unzip, so use PowerShell's own extractor.
+          mkdir ytdlp && pwsh -NoProfile -Command "Expand-Archive -LiteralPath ytdlp.zip -DestinationPath ytdlp -Force" && rm ytdlp.zip
+          test -n "$(find ytdlp -name yt-dlp.exe -type f)" || { echo "yt-dlp.exe not found in the zip"; exit 1; }
           exe=$(find ytdlp -name yt-dlp.exe -type f | head -1)
           mv "$(dirname "$exe")" "$dir/yt-dlp"
           curl -fsSL https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-win32-x64.gz | gunzip > "$dir/ffmpeg.exe"
