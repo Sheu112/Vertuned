@@ -54,6 +54,12 @@ class Crossfader(
 
     private var startingSince = 0L
     private var soundStarted = false
+
+    // Lining the second player up with the main one (see [starting]).
+    private var syncAttempts = 0
+    private var syncLeadMs = 0L
+    private var lastSecondPos = -1L
+    private var advancingTicks = 0
     private var fadingSince = 0L
 
     /** The song fading in on the main player. */
@@ -137,6 +143,10 @@ class Crossfader(
         endMs = duration
         fadeMediaMs = fadeMedia
         soundStarted = false
+        syncAttempts = 0
+        syncLeadMs = 0L
+        lastSecondPos = -1L
+        advancingTicks = 0
         stage = Stage.Preparing
         Log.i(TAG, "Getting ready to fade out ${item.mediaId} at $fadeAt ms of $duration ms")
         return untilFade
@@ -165,16 +175,36 @@ class Crossfader(
         val s = second ?: return cancel("second player gone")
         if (player.currentMediaItem?.mediaId != mediaId) return cancel("song changed")
         if (!player.isPlaying) return cancel("not playing")
+        if (realMsUntil(endMs) < MIN_FADE_LEFT_MS) return cancel("ran out of time lining up")
         if (SystemClock.elapsedRealtime() - startingSince > START_TIMEOUT_MS) {
             return cancel("second player's sound didn't start")
         }
-        if (!soundStarted || !s.isPlaying) return MIN_TICK_MS
+        // Wait until the second player's position is really moving (its sound is coming out).
+        val pos = s.currentPosition
+        advancingTicks = if (s.isPlaying && lastSecondPos >= 0 && pos > lastSecondPos) advancingTicks + 1 else 0
+        lastSecondPos = pos
+        if (!soundStarted || advancingTicks < ADVANCING_TICKS_NEEDED) return MIN_TICK_MS
 
-        // Both players are now at about the same point of the same song. If they're out of step,
-        // switching would repeat or skip a bit, so don't crossfade this time.
-        val drift = player.currentPosition - s.currentPosition
-        if (abs(drift) > MAX_DRIFT_MS) return cancel("second player $drift ms out of step")
+        // Starting a player takes a moment, and the main player keeps going meanwhile, so the
+        // second one usually ends up a little behind. Jump it ahead by what it lost (learned from
+        // each try) instead of giving up, so switching neither repeats nor skips anything.
+        val drift = player.currentPosition - pos
+        if (abs(drift) > SYNC_TOLERANCE_MS) {
+            if (syncAttempts >= MAX_SYNC_ATTEMPTS) {
+                if (abs(drift) > MAX_DRIFT_MS) return cancel("second player $drift ms out of step")
+            } else {
+                syncAttempts++
+                syncLeadMs = (syncLeadMs + drift).coerceIn(0L, MAX_SYNC_LEAD_MS)
+                Log.i(TAG, "Lining up: second player $drift ms behind, jumping ahead (try $syncAttempts)")
+                s.seekTo(player.currentPosition + syncLeadMs)
+                lastSecondPos = -1L
+                advancingTicks = 0
+                return MIN_TICK_MS
+            }
+        }
 
+        // Lining up may have used a little of the fade, so fade over what's actually left.
+        fadeMediaMs = (endMs - pos).coerceAtLeast(MIN_FADE_LEFT_MS)
         Log.i(TAG, "Crossfading over $fadeMediaMs ms (drift $drift ms)")
         s.volume = player.volume
         stage = Stage.Fading
@@ -283,7 +313,10 @@ class Crossfader(
         reason: Int
     ) {
         if (switching) return
-        if (reason == Player.DISCONTINUITY_REASON_SEEK && stage != Stage.Idle) {
+        val ownSwitch = stage == Stage.Fading &&
+            SystemClock.elapsedRealtime() - fadingSince < LATE_EVENT_MS &&
+            newPosition.mediaItem?.mediaId == fadeInMediaId
+        if (reason == Player.DISCONTINUITY_REASON_SEEK && stage != Stage.Idle && !ownSwitch) {
             cancel("seek")
             schedule(MIN_TICK_MS)
         }
@@ -291,6 +324,10 @@ class Crossfader(
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         if (switching) return
+        // The crossfade's own move to the next song, in case it arrives a moment late.
+        if (stage == Stage.Fading && mediaItem?.mediaId == fadeInMediaId &&
+            SystemClock.elapsedRealtime() - fadingSince < LATE_EVENT_MS
+        ) return
         // The song changed some other way (it ended, or a skip): drop anything left over, so the
         // old song's end can never play over the new one.
         if (stage != Stage.Idle) cancel("song changed")
@@ -310,9 +347,15 @@ class Crossfader(
         const val IDLE_TICK_MS = 1_000L
         const val MIN_TICK_MS = 15L
         const val FADE_TICK_MS = 50L
-        const val PREPARE_LEAD_MS = 6_000L
+        const val PREPARE_LEAD_MS = 15_000L
         const val MIN_LEAD_MS = 1_000L
-        const val START_TIMEOUT_MS = 1_500L
+        const val START_TIMEOUT_MS = 3_000L
+        const val ADVANCING_TICKS_NEEDED = 3
+        const val SYNC_TOLERANCE_MS = 60L
+        const val MAX_SYNC_ATTEMPTS = 3
+        const val MAX_SYNC_LEAD_MS = 1_000L
+        const val MIN_FADE_LEFT_MS = 700L
+        const val LATE_EVENT_MS = 1_000L
         const val MAX_LATE_MS = 200L
         const val MAX_DRIFT_MS = 250L
         const val FADE_GRACE_MS = 2_000L
