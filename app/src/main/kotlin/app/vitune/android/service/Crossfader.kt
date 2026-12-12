@@ -56,6 +56,7 @@ class Crossfader(
     private var soundStarted = false
 
     // Lining the second player up with the main one (see [starting]).
+    private var skipLoggedFor: String? = null
     private var syncAttempts = 0
     private var syncLeadMs = 0L
     private var lastSecondPos = -1L
@@ -126,7 +127,21 @@ class Crossfader(
             player.hasNextMediaItem() &&
             duration != C.TIME_UNSET &&
             duration > fadeMedia * 2 + MIN_SONG_EXTRA_MS
-        if (!canFade) return IDLE_TICK_MS
+        if (!canFade) {
+            // Say once per song, near its end, why it won't crossfade.
+            if (player.isPlaying && duration != C.TIME_UNSET && duration - player.currentPosition < PREPARE_LEAD_MS &&
+                skipLoggedFor != item.mediaId
+            ) {
+                skipLoggedFor = item.mediaId
+                val why = when {
+                    player.repeatMode == Player.REPEAT_MODE_ONE -> "repeat one is on"
+                    !player.hasNextMediaItem() -> "no next song in the queue"
+                    else -> "song too short ($duration ms)"
+                }
+                Log.i(TAG, "Not crossfading ${item.mediaId}: $why")
+            }
+            return IDLE_TICK_MS
+        }
 
         val fadeAt = duration - fadeMedia
         val untilFade = realMsUntil(fadeAt)
@@ -183,7 +198,8 @@ class Crossfader(
         val pos = s.currentPosition
         advancingTicks = if (s.isPlaying && lastSecondPos >= 0 && pos > lastSecondPos) advancingTicks + 1 else 0
         lastSecondPos = pos
-        if (!soundStarted || advancingTicks < ADVANCING_TICKS_NEEDED) return MIN_TICK_MS
+        // (Some phones never report "audio started", so the moving position is what counts.)
+        if (advancingTicks < ADVANCING_TICKS_NEEDED) return MIN_TICK_MS
 
         // Starting a player takes a moment, and the main player keeps going meanwhile, so the
         // second one usually ends up a little behind. Jump it ahead by what it lost (learned from
